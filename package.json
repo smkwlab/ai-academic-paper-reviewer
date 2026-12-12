@@ -36,10 +36,10 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.119",
-    "@ai-sdk/google": "^4.0.138",
+    "@ai-sdk/anthropic": "^4.0.120",
+    "@ai-sdk/google": "^4.0.139",
     "@octokit/rest": "^22.0.1",
-    "ai": "^7.1.4",
+    "ai": "^7.1.5",
     "diff": "^9.0.0",
     "minimatch": "^10.2.6",
     "zod": "^4.6.7"
