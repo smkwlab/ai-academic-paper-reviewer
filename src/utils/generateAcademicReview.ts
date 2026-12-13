@@ -1,6 +1,7 @@
 import { generateText, generateObject, NoObjectGeneratedError } from "ai";
 import { getModel, supportsTemperature } from "./provider";
 import { z } from "zod";
+import { isAuthenticationError } from "./errors";
 import { GenerateReviewCommentFn, GenerateReviewCommentFnParams, ReviewCommentContent, withRetry } from "./index";
 
 /**
@@ -160,6 +161,8 @@ export const generateAcademicReviewObject: GenerateReviewCommentFn = async (para
                 }),
         };
     } catch (error) {
+        // Refused credentials fail the text call the same way; stop here (#138).
+        if (isAuthenticationError(error)) throw error;
         console.log("Failed to generate structured academic review after all retries. Falling back to text generation.");
         return await generateAcademicReviewText(params);
     }
