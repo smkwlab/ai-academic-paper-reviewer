@@ -60,6 +60,13 @@ describe("describeFailure", () => {
         expect(text.split("\n")).toHaveLength(1);
     });
 
+    it("tells a missing permission (403) from refused credentials", () => {
+        const text = describeFailure(apiError(403));
+        expect(text).toMatch(/permission/);
+        expect(text).not.toMatch(/refused the credentials/);
+        expect(describeFailure(apiError(401))).toMatch(/refused the credentials/);
+    });
+
     it("says what else went wrong", () => {
         expect(describeFailure(new Error("boom"))).toBe("❌ AI review failed: boom");
     });

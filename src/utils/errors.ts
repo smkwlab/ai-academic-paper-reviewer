@@ -24,6 +24,10 @@ export function isAuthenticationError(error: unknown): boolean {
  */
 export function describeFailure(error: unknown): string {
     const message = (error instanceof Error ? error.message : String(error)).replace(/\s*\n\s*/g, " ");
+    if (APICallError.isInstance(error) && error.statusCode === 403) {
+        // 403 means the credentials were accepted but lack permission.
+        return `❌ AI review failed: the credentials lack permission for the Claude API (403). ${message}`;
+    }
     if (isAuthenticationError(error)) {
         return `❌ AI review failed: the Claude API refused the credentials (authentication). ${message}`;
     }
