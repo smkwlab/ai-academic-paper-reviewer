@@ -2,7 +2,9 @@ import { APICallError } from "ai";
 import { WorkloadIdentityError } from "@anthropic-ai/sdk/lib/credentials/types";
 
 /**
- * Whether an error means the credentials were refused.
+ * Whether an error means the credentials cannot get this call through: they
+ * were refused (a rejected exchange, 401) or lack permission (403). The two
+ * are told apart only in the message, by describeFailure.
  *
  * A rejected token exchange (the federation rule does not match the identity
  * token) and an API call answered with 401 or 403 both fail the same way on
