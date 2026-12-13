@@ -1,6 +1,7 @@
 import { google } from "@ai-sdk/google";
-import { anthropic } from "@ai-sdk/anthropic";
+import { anthropic, createAnthropic } from "@ai-sdk/anthropic";
 import type { LanguageModel } from "ai";
+import { federationSettings, createFederatedFetch } from "./federation";
 
 export type AIProvider = "google" | "anthropic";
 
@@ -29,10 +30,35 @@ export function apiKeyEnvName(provider: AIProvider): string {
     return provider === "anthropic" ? "ANTHROPIC_API_KEY" : "GEMINI_API_KEY";
 }
 
+/**
+ * Whether the job holds credentials for the provider: its API key, or for
+ * Anthropic a workload identity federation rule (#136).
+ */
+export function hasCredentials(
+    provider: AIProvider,
+    env: Record<string, string | undefined> = process.env,
+): boolean {
+    if (env[apiKeyEnvName(provider)]) return true;
+    return provider === "anthropic" && !!env.ANTHROPIC_FEDERATION_RULE_ID?.trim();
+}
+
+// One provider for the whole run, so every request shares one token cache.
+let federatedAnthropic: ReturnType<typeof createAnthropic> | undefined;
+
+function anthropicProvider() {
+    const settings = federationSettings();
+    if (!settings) return anthropic;
+    // The placeholder only makes the SDK send a bearer instead of x-api-key
+    // (and stop reading ANTHROPIC_API_KEY); the fetch replaces it with the
+    // current access token on every request.
+    federatedAnthropic ??= createAnthropic({ authToken: "federated", fetch: createFederatedFetch(settings) });
+    return federatedAnthropic;
+}
+
 /** Build the Vercel AI SDK model for the resolved provider. */
 export function getModel(modelCode: string): LanguageModel {
     return resolveProvider(modelCode) === "anthropic"
-        ? anthropic(modelCode)
+        ? anthropicProvider()(modelCode)
         : google(modelCode);
 }
 

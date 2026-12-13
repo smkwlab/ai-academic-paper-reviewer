@@ -14,6 +14,22 @@ inputs:
     description: "Anthropic API Key (used when the provider resolves to Anthropic)"
     required: false
     default: ""
+  ANTHROPIC_FEDERATION_RULE_ID:
+    description: "Workload identity federation rule (fdrl_...). When set, the Claude API is reached by exchanging the job's GitHub OIDC token instead of ANTHROPIC_API_KEY; the calling job needs `permissions: id-token: write`."
+    required: false
+    default: ""
+  ANTHROPIC_ORGANIZATION_ID:
+    description: "Anthropic organization ID (required with ANTHROPIC_FEDERATION_RULE_ID)"
+    required: false
+    default: ""
+  ANTHROPIC_SERVICE_ACCOUNT_ID:
+    description: "Service account (svac_...) the federation rule should mint for (optional)"
+    required: false
+    default: ""
+  ANTHROPIC_WORKSPACE_ID:
+    description: "Workspace (wrkspc_...) to scope the federated token to (optional; needed when the rule covers several workspaces)"
+    required: false
+    default: ""
   AI_PROVIDER:
     description: "Force provider: 'google' or 'anthropic'. Empty = infer from MODEL_CODE (claude* -> anthropic)."
     required: false
@@ -61,6 +77,10 @@ runs:
         GEMINI_API_KEY: ${{ inputs.GEMINI_API_KEY }}
         GOOGLE_GENERATIVE_AI_API_KEY: ${{ inputs.GEMINI_API_KEY }}
         ANTHROPIC_API_KEY: ${{ inputs.ANTHROPIC_API_KEY }}
+        ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.ANTHROPIC_FEDERATION_RULE_ID }}
+        ANTHROPIC_ORGANIZATION_ID: ${{ inputs.ANTHROPIC_ORGANIZATION_ID }}
+        ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+        ANTHROPIC_WORKSPACE_ID: ${{ inputs.ANTHROPIC_WORKSPACE_ID }}
         AI_PROVIDER: ${{ inputs.AI_PROVIDER }}
         GITHUB_TOKEN: ${{ inputs.GITHUB_TOKEN }}
         GITHUB_OWNER: ${{ github.repository_owner }}
