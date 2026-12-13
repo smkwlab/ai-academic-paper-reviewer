@@ -15,6 +15,8 @@ import { OAUTH_API_BETA_HEADER } from "@anthropic-ai/sdk/lib/credentials/types";
 
 /** The audience the federation rule expects, as smkwlab/rule-review uses it. */
 export const AUDIENCE = "https://api.anthropic.com";
+// Where the token is exchanged. The same string as AUDIENCE today, but a
+// different role: one names who the GitHub token is for, the other a host.
 const API_BASE_URL = "https://api.anthropic.com";
 
 export type FetchFn = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;

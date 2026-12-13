@@ -126,7 +126,7 @@ describe("createFederatedFetch", () => {
         const base = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
             const url = String(input);
             calls.push(url);
-            if (url.startsWith("https://token.actions.example")) return json({ value: "github-jwt" });
+            if (new URL(url).host === "token.actions.example") return json({ value: "github-jwt" });
             if (url === "https://api.anthropic.com/v1/oauth/token") {
                 const body = JSON.parse(String(init?.body));
                 expect(body).toMatchObject({
