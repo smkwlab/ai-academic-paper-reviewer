@@ -8,7 +8,8 @@ import {
     generateAcademicReviewText,
     createReviewPrompt
 } from "./utils";
-import { resolveProvider, apiKeyEnvName } from "./utils/provider";
+import { resolveProvider, apiKeyEnvName, hasCredentials } from "./utils/provider";
+import { federationSettings } from "./utils/federation";
 
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 const OWNER = process.env.GITHUB_OWNER
@@ -23,10 +24,20 @@ const REVIEW_MODE = process.env.REVIEW_MODE || "CODE"
 // Check that the API key for the selected provider is configured (optional skip).
 const PROVIDER = resolveProvider(MODEL_CODE);
 const API_KEY_ENV = apiKeyEnvName(PROVIDER);
-if (!process.env[API_KEY_ENV]) {
+if (!hasCredentials(PROVIDER)) {
     console.log(`⚠️  ${API_KEY_ENV} is not configured. Skipping AI review.`);
     console.log(`ℹ️  To enable AI-powered reviews, please set ${API_KEY_ENV} secret in your repository.`);
     process.exit(0);
+}
+// A federation rule that cannot be used fails the run instead of skipping it:
+// whoever set the rule meant the review to run without a key.
+if (PROVIDER === "anthropic") {
+    try {
+        if (federationSettings()) console.log("ℹ️  Reaching the Claude API through workload identity federation.");
+    } catch (err) {
+        console.error(`❌ ${(err as Error).message}`);
+        process.exit(1);
+    }
 }
 
 if (!GITHUB_TOKEN) {

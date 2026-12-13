@@ -2,10 +2,12 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.resolveProvider = resolveProvider;
 exports.apiKeyEnvName = apiKeyEnvName;
+exports.hasCredentials = hasCredentials;
 exports.getModel = getModel;
 exports.supportsTemperature = supportsTemperature;
 const google_1 = require("@ai-sdk/google");
 const anthropic_1 = require("@ai-sdk/anthropic");
+const federation_1 = require("./federation");
 /**
  * Decide which provider to use for a given model code.
  *
@@ -27,10 +29,32 @@ function resolveProvider(modelCode, explicit = process.env.AI_PROVIDER) {
 function apiKeyEnvName(provider) {
     return provider === "anthropic" ? "ANTHROPIC_API_KEY" : "GEMINI_API_KEY";
 }
+/**
+ * Whether the job holds credentials for the provider: its API key, or for
+ * Anthropic a workload identity federation rule (#136).
+ */
+function hasCredentials(provider, env = process.env) {
+    var _a;
+    if (env[apiKeyEnvName(provider)])
+        return true;
+    return provider === "anthropic" && !!((_a = env.ANTHROPIC_FEDERATION_RULE_ID) === null || _a === void 0 ? void 0 : _a.trim());
+}
+// One provider for the whole run, so every request shares one token cache.
+let federatedAnthropic;
+function anthropicProvider() {
+    const settings = (0, federation_1.federationSettings)();
+    if (!settings)
+        return anthropic_1.anthropic;
+    // The placeholder only makes the SDK send a bearer instead of x-api-key
+    // (and stop reading ANTHROPIC_API_KEY); the fetch replaces it with the
+    // current access token on every request.
+    federatedAnthropic !== null && federatedAnthropic !== void 0 ? federatedAnthropic : (federatedAnthropic = (0, anthropic_1.createAnthropic)({ authToken: "federated", fetch: (0, federation_1.createFederatedFetch)(settings) }));
+    return federatedAnthropic;
+}
 /** Build the Vercel AI SDK model for the resolved provider. */
 function getModel(modelCode) {
     return resolveProvider(modelCode) === "anthropic"
-        ? (0, anthropic_1.anthropic)(modelCode)
+        ? anthropicProvider()(modelCode)
         : (0, google_1.google)(modelCode);
 }
 /**

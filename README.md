@@ -117,6 +117,42 @@ The bot reviews papers from the following perspectives:
 6. Click "New repository secret"
 7. Name: `GEMINI_API_KEY`, Value: your copied API key
 
+## Claude Without an API Key (Workload Identity Federation)
+
+For Claude models, the action can reach the Anthropic API without storing an
+API key: the job's GitHub OIDC token is exchanged for a short-lived access
+token, which is refreshed before it expires. Set up a federation rule for the
+repository in the Claude Console, then pass its IDs (none of them is a secret,
+so repository or organization variables work) and grant the job
+`id-token: write`:
+
+```yaml
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: smkwlab/ai-academic-paper-reviewer@vX.Y
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODEL_CODE: claude-opus-4-8
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}  # optional
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}              # optional
+```
+
+- With `ANTHROPIC_FEDERATION_RULE_ID` empty, `ANTHROPIC_API_KEY` is used as before.
+- When the rule is set, `ANTHROPIC_API_KEY` is ignored. A missing
+  `ANTHROPIC_ORGANIZATION_ID` or a job without `id-token: write` fails the run
+  instead of skipping the review.
+- The OIDC token is requested with the audience `https://api.anthropic.com`.
+  On a `pull_request` event its `ref` is `refs/pull/<N>/merge`, not the base
+  branch, so the rule's conditions must allow that.
+
 ## Supported File Formats
 
 - LaTeX files (`.tex`)

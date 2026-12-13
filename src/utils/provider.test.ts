@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveProvider, apiKeyEnvName, supportsTemperature } from "./provider";
+import { resolveProvider, apiKeyEnvName, supportsTemperature, hasCredentials } from "./provider";
 
 describe("resolveProvider", () => {
     it("honours an explicit provider (case-insensitive), overriding the model code", () => {
@@ -53,5 +53,24 @@ describe("supportsTemperature", () => {
     it("returns true for Google (Gemini) models", () => {
         expect(supportsTemperature("models/gemini-2.5-flash")).toBe(true);
         expect(supportsTemperature("models/gemini-2.0-flash")).toBe(true);
+    });
+});
+
+describe("hasCredentials", () => {
+    it("accepts the provider's API key", () => {
+        expect(hasCredentials("anthropic", { ANTHROPIC_API_KEY: "k" })).toBe(true);
+        expect(hasCredentials("google", { GEMINI_API_KEY: "k" })).toBe(true);
+    });
+
+    it("accepts a federation rule in place of the Anthropic key", () => {
+        expect(hasCredentials("anthropic", { ANTHROPIC_FEDERATION_RULE_ID: "fdrl_x" })).toBe(true);
+    });
+
+    it("does not let a federation rule stand in for the Gemini key", () => {
+        expect(hasCredentials("google", { ANTHROPIC_FEDERATION_RULE_ID: "fdrl_x" })).toBe(false);
+    });
+
+    it("is false with neither", () => {
+        expect(hasCredentials("anthropic", { ANTHROPIC_API_KEY: "", ANTHROPIC_FEDERATION_RULE_ID: " " })).toBe(false);
     });
 });

@@ -111,6 +111,41 @@ jobs:
 6. 「New repository secret」をクリック
 7. Name: `GEMINI_API_KEY`、Value: コピーしたAPIキー
 
+## API キーなしで Claude を使う(workload identity federation)
+
+Claude のモデルでは、API キーを置かずに Anthropic API を使えます。ジョブの
+GitHub OIDC トークンを短命のアクセストークンに交換し、期限が来る前に取り直します。
+Claude Console でリポジトリ用の federation rule を作り、その ID を渡して
+(どれも秘密ではないので、リポジトリや org の変数で渡せます)、ジョブに
+`id-token: write` を与えてください。
+
+```yaml
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: smkwlab/ai-academic-paper-reviewer@vX.Y
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODEL_CODE: claude-opus-4-8
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}  # 任意
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}              # 任意
+```
+
+- `ANTHROPIC_FEDERATION_RULE_ID` が空なら、今までどおり `ANTHROPIC_API_KEY` を使います。
+- rule を指定すると、`ANTHROPIC_API_KEY` は使いません。`ANTHROPIC_ORGANIZATION_ID`
+  がない、またはジョブに `id-token: write` がないときは、レビューを飛ばさずに
+  run を失敗させます。
+- OIDC トークンは audience `https://api.anthropic.com` で取得します。
+  `pull_request` イベントでは `ref` が `refs/pull/<N>/merge` になり、base
+  ブランチではないので、rule の条件はそれを許すようにしてください。
+
 ## サポートするファイル形式
 
 - LaTeXファイル（`.tex`）
