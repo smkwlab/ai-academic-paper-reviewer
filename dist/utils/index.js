@@ -23,6 +23,7 @@ exports.renderCommentsAsBodySection = renderCommentsAsBodySection;
 exports.runReviewBotVercelAI = runReviewBotVercelAI;
 const ai_1 = require("ai");
 const provider_1 = require("./provider");
+const errors_1 = require("./errors");
 const rest_1 = require("@octokit/rest");
 const minimatch_1 = require("minimatch");
 const diff_1 = require("diff");
@@ -390,6 +391,9 @@ const generateReviewCommentObject = (params) => __awaiter(void 0, void 0, void 0
         };
     }
     catch (error) {
+        // Refused credentials fail the text call the same way; stop here (#138).
+        if ((0, errors_1.isAuthenticationError)(error))
+            throw error;
         // If object generation fails after all retries, fall back to text generation
         console.log("Failed to generate structured review after all retries. Falling back to text generation.");
         return yield (0, exports.generateReviewCommentText)(params);
@@ -427,7 +431,10 @@ function runReviewBotVercelAI(_a) {
                 reviewCommentContent = yield generateReviewCommentFn({ modelCode, userPrompt });
             }
             catch (error) {
-                console.error("Failed to generate review comment after retries:", error);
+                // index.ts reports refused credentials in one line; the stack adds nothing.
+                if (!(0, errors_1.isAuthenticationError)(error)) {
+                    console.error("Failed to generate review comment after retries:", error);
+                }
                 throw error; // Re-throw to be caught by the outer try-catch
             }
             console.log("--- Review ---");
@@ -473,7 +480,9 @@ function runReviewBotVercelAI(_a) {
             }
         }
         catch (error) {
-            console.error("Error in runReviewBotVercelAI:", error);
+            if (!(0, errors_1.isAuthenticationError)(error)) {
+                console.error("Error in runReviewBotVercelAI:", error);
+            }
             throw error;
         }
     });

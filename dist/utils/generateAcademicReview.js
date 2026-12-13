@@ -13,6 +13,7 @@ exports.generateAcademicReviewObject = exports.generateAcademicReviewText = void
 const ai_1 = require("ai");
 const provider_1 = require("./provider");
 const zod_1 = require("zod");
+const errors_1 = require("./errors");
 const index_1 = require("./index");
 /**
  * 学術論文レビュー用のスキーマとアイコンマップ
@@ -137,6 +138,9 @@ const generateAcademicReviewObject = (params) => __awaiter(void 0, void 0, void 
         };
     }
     catch (error) {
+        // Refused credentials fail the text call the same way; stop here (#138).
+        if ((0, errors_1.isAuthenticationError)(error))
+            throw error;
         console.log("Failed to generate structured academic review after all retries. Falling back to text generation.");
         return yield (0, exports.generateAcademicReviewText)(params);
     }

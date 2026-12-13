@@ -4,6 +4,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const utils_1 = require("./utils");
 const provider_1 = require("./utils/provider");
 const federation_1 = require("./utils/federation");
+const errors_1 = require("./utils/errors");
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 const OWNER = process.env.GITHUB_OWNER;
 const REPO = process.env.GITHUB_REPO;
@@ -59,4 +60,9 @@ const generateFn = USE_SINGLE_COMMENT_REVIEW
     generateReviewCommentFn: generateFn,
     postReviewCommentFn: utils_1.realPostReviewComment,
     createPromptFn: promptFn
+}).catch((error) => {
+    // Say once why the review failed and exit non-zero, instead of leaving the
+    // rejection uncaught (#138).
+    console.error((0, errors_1.describeFailure)(error));
+    process.exit(1);
 });

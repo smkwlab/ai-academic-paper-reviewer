@@ -1,5 +1,6 @@
 import { generateText, generateObject, NoObjectGeneratedError } from "ai";
 import { getModel, supportsTemperature } from "./provider";
+import { isAuthenticationError } from "./errors";
 import { Octokit, RestEndpointMethodTypes } from "@octokit/rest";
 import { minimatch } from "minimatch";
 import { StructuredPatchHunk, StructuredPatch, parsePatch } from "diff";
@@ -523,6 +524,8 @@ export const generateReviewCommentObject: GenerateReviewCommentFn = async (param
                 }),
         };
     } catch (error) {
+        // Refused credentials fail the text call the same way; stop here (#138).
+        if (isAuthenticationError(error)) throw error;
         // If object generation fails after all retries, fall back to text generation
         console.log("Failed to generate structured review after all retries. Falling back to text generation.");
         return await generateReviewCommentText(params);
@@ -576,7 +579,10 @@ export async function runReviewBotVercelAI({
         try {
             reviewCommentContent = await generateReviewCommentFn({ modelCode, userPrompt });
         } catch (error) {
-            console.error("Failed to generate review comment after retries:", error);
+            // index.ts reports refused credentials in one line; the stack adds nothing.
+            if (!isAuthenticationError(error)) {
+                console.error("Failed to generate review comment after retries:", error);
+            }
             throw error; // Re-throw to be caught by the outer try-catch
         }
 
@@ -633,7 +639,9 @@ export async function runReviewBotVercelAI({
         }
 
     } catch (error) {
-        console.error("Error in runReviewBotVercelAI:", error);
+        if (!isAuthenticationError(error)) {
+            console.error("Error in runReviewBotVercelAI:", error);
+        }
         throw error;
     }
 }

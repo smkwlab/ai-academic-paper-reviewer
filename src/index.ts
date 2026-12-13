@@ -10,6 +10,7 @@ import {
 } from "./utils";
 import { resolveProvider, apiKeyEnvName, hasCredentials } from "./utils/provider";
 import { federationSettings } from "./utils/federation";
+import { describeFailure } from "./utils/errors";
 
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 const OWNER = process.env.GITHUB_OWNER
@@ -67,4 +68,9 @@ runReviewBotVercelAI({
     generateReviewCommentFn: generateFn,
     postReviewCommentFn: realPostReviewComment,
     createPromptFn: promptFn
-})
+}).catch((error) => {
+    // Say once why the review failed and exit non-zero, instead of leaving the
+    // rejection uncaught (#138).
+    console.error(describeFailure(error));
+    process.exit(1);
+});
