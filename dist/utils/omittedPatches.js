@@ -51,6 +51,9 @@ function unquoteGitPath(raw) {
             i += 1;
         }
         else {
+            // An escape git does not produce. Keep the backslash and let the
+            // loop read the next character as itself, so the path survives
+            // unchanged; advancing i here would swallow that character.
             bytes.push(92);
         }
     }

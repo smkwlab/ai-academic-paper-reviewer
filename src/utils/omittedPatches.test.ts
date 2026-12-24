@@ -115,6 +115,10 @@ describe("unquoteGitPath", () => {
         expect(unquoteGitPath('"b/a\\"b\\\\c\\tz"')).toBe('b/a"b\\c\tz');
         expect(unquoteGitPath('"b/\\350\\253\\226.tex"')).toBe("b/論.tex");
     });
+
+    it("keeps an escape it does not know, backslash and all", () => {
+        expect(unquoteGitPath('"b/a\\qz.tex"')).toBe("b/a\\qz.tex");
+    });
 });
 
 describe("isPatchOmitted", () => {
