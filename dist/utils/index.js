@@ -13,6 +13,8 @@ exports.generateReviewCommentObject = exports.generateReviewCommentText = export
 exports.withRetry = withRetry;
 exports.fetchPullRequest = fetchPullRequest;
 exports.fetchPullRequestFiles = fetchPullRequestFiles;
+exports.fetchPullRequestDiff = fetchPullRequestDiff;
+exports.recoverOmittedPatches = recoverOmittedPatches;
 exports.filterFiles = filterFiles;
 exports.parseFiles = parseFiles;
 exports.createReviewPrompt = createReviewPrompt;
@@ -24,6 +26,7 @@ exports.runReviewBotVercelAI = runReviewBotVercelAI;
 const ai_1 = require("ai");
 const provider_1 = require("./provider");
 const errors_1 = require("./errors");
+const omittedPatches_1 = require("./omittedPatches");
 const rest_1 = require("@octokit/rest");
 const minimatch_1 = require("minimatch");
 const diff_1 = require("diff");
@@ -78,15 +81,54 @@ function fetchPullRequest(octokit, owner, repo, pullNumber) {
 }
 /**
  * GitHub の PR のファイル情報を取得
+ *
+ * listFiles は 1 ページ 30 件が既定なので、ページングしないと 31 件目以降の
+ * ファイルが黙ってレビュー対象から落ちる (#145)。
  */
 function fetchPullRequestFiles(octokit, owner, repo, pullNumber) {
     return __awaiter(this, void 0, void 0, function* () {
-        const { data } = yield octokit.pulls.listFiles({
+        return yield octokit.paginate(octokit.pulls.listFiles, {
             owner,
             repo,
             pull_number: pullNumber,
+            per_page: 100,
         });
+    });
+}
+/**
+ * PR 全体の unified diff を取得する。listFiles が `patch` を省いたファイルの
+ * 差分を補うために使う (#145)。
+ */
+function fetchPullRequestDiff(octokit, owner, repo, pullNumber) {
+    return __awaiter(this, void 0, void 0, function* () {
+        const { data } = yield octokit.pulls.get({
+            owner,
+            repo,
+            pull_number: pullNumber,
+            mediaType: { format: "diff" },
+        });
+        // diff メディアタイプではレスポンス本体が文字列になる (型定義は JSON のまま)。
         return data;
+    });
+}
+/**
+ * `patch` が省かれたファイルがあれば、PR 全体の diff から補う。取得に失敗した
+ * 場合は元のまま返す (補えなかったファイルは parseFiles が印を付ける)。
+ */
+function recoverOmittedPatches(octokit, owner, repo, pullNumber, files) {
+    return __awaiter(this, void 0, void 0, function* () {
+        if (!files.some(omittedPatches_1.isPatchOmitted)) {
+            return files;
+        }
+        try {
+            const diff = yield fetchPullRequestDiff(octokit, owner, repo, pullNumber);
+            return (0, omittedPatches_1.fillOmittedPatches)(files, diff);
+        }
+        catch (error) {
+            // PR 全体が大きすぎると diff の取得自体が拒否される (406)。
+            console.log(`Could not fetch the pull request diff: ${error.message}`);
+            return files;
+        }
     });
 }
 /**
@@ -100,7 +142,8 @@ function filterFiles(files, excludePaths) {
 function parseFiles(files) {
     return files.map((file) => {
         if (!file.patch) {
-            return Object.assign(Object.assign({}, file), { patch: [] });
+            // 変更があるのに patch が無いファイルは、バイナリと区別して印を付ける。
+            return Object.assign(Object.assign({}, file), { patch: [], patchOmitted: (0, omittedPatches_1.isPatchOmitted)(file) });
         }
         return Object.assign(Object.assign({}, file), { patch: (0, diff_1.parsePatch)(file.patch) });
     });
@@ -220,12 +263,22 @@ function createReadableDiffForFile(file) {
     return diffTexts.join("\n");
 }
 /**
+ * 差分を取得できなかったファイルについて、見出しの下に置く注記。何も書かないと
+ * AI は「差分が空」と受け取り、著者に再提出を求めてしまう (#145)。
+ */
+const OMITTED_PATCH_NOTE = "[This file was changed, but its diff is too large to retrieve and is NOT included here. " +
+    "Do not review this file, do not guess at its content, and do not ask the author to resubmit it. " +
+    "The author is told separately that it was not reviewed.]\n";
+/**
  * ParsedPullRequestFile[] をまとめて差分テキスト(diffText)に変換する
  */
 function createParsedDiffText(parsedFiles) {
     return parsedFiles
         .map((file) => {
-        return `---\nFile: ${file.filename}\n${createReadableDiffForFile(file)}`;
+        const body = file.patchOmitted
+            ? OMITTED_PATCH_NOTE
+            : createReadableDiffForFile(file);
+        return `---\nFile: ${file.filename}\n${body}`;
     })
         .join("\n");
 }
@@ -402,7 +455,7 @@ const generateReviewCommentObject = (params) => __awaiter(void 0, void 0, void 0
 exports.generateReviewCommentObject = generateReviewCommentObject;
 function runReviewBotVercelAI(_a) {
     return __awaiter(this, arguments, void 0, function* ({ githubToken, owner, repo, pullNumber, excludePaths, language, modelCode, generateReviewCommentFn, postReviewCommentFn, createPromptFn = createReviewPrompt, }) {
-        var _b, _c, _d, _e;
+        var _b, _c, _d, _e, _f;
         try {
             const octokit = new rest_1.Octokit({ auth: githubToken });
             // 1. PRデータの取得
@@ -411,8 +464,17 @@ function runReviewBotVercelAI(_a) {
             const filesData = yield fetchPullRequestFiles(octokit, owner, repo, pullNumber);
             // 3. 除外パスのフィルタリング
             const filteredFiles = filterFiles(filesData, excludePaths);
+            // 3.5 GitHub が patch を省いたファイルの差分を補う (#145)
+            const completedFiles = yield recoverOmittedPatches(octokit, owner, repo, pullNumber, filteredFiles);
             // 4. ParsedPatch化
-            const parsedFilesData = parseFiles(filteredFiles);
+            const parsedFilesData = parseFiles(completedFiles);
+            // 補えなかったファイルは黙って落とさず、ログとレビュー本文の両方に出す。
+            const omittedFilenames = parsedFilesData
+                .filter((file) => file.patchOmitted)
+                .map((file) => file.filename);
+            for (const filename of omittedFilenames) {
+                console.log(`::warning::The diff for ${filename} could not be retrieved; it was not reviewed.`);
+            }
             // 5. 差分テキストの生成
             const diffText = createParsedDiffText(parsedFilesData);
             // 6. プロンプトの生成
@@ -437,19 +499,23 @@ function runReviewBotVercelAI(_a) {
                 }
                 throw error; // Re-throw to be caught by the outer try-catch
             }
+            if (omittedFilenames.length) {
+                reviewCommentContent = Object.assign(Object.assign({}, reviewCommentContent), { body: ((_b = reviewCommentContent.body) !== null && _b !== void 0 ? _b : "") +
+                        (0, omittedPatches_1.renderOmittedFilesNotice)(omittedFilenames, language) });
+            }
             console.log("--- Review ---");
             console.log(reviewCommentContent);
             // 7.5 Filter inline comments to lines that are within the diff. GitHub's
             // review API rejects the WHOLE review (422) if any comment targets a line
             // outside the diff hunks, so drop those and fold them into the body so the
             // feedback is preserved instead of silently lost.
-            if ((_b = reviewCommentContent.comments) === null || _b === void 0 ? void 0 : _b.length) {
+            if ((_c = reviewCommentContent.comments) === null || _c === void 0 ? void 0 : _c.length) {
                 const validLines = collectValidCommentLines(parsedFilesData);
                 const { valid, invalid } = partitionCommentsByValidLines(reviewCommentContent.comments, validLines);
                 if (invalid.length) {
                     console.log(`Dropping ${invalid.length} inline comment(s) outside the diff; folding into the review body.`);
                     reviewCommentContent = {
-                        body: ((_c = reviewCommentContent.body) !== null && _c !== void 0 ? _c : "") + renderCommentsAsBodySection(invalid, language),
+                        body: ((_d = reviewCommentContent.body) !== null && _d !== void 0 ? _d : "") + renderCommentsAsBodySection(invalid, language),
                         comments: valid,
                     };
                 }
@@ -468,8 +534,8 @@ function runReviewBotVercelAI(_a) {
             }
             catch (postError) {
                 console.error("Inline review post failed; retrying as a body-only summary comment.", postError);
-                const foldedBody = ((_d = reviewCommentContent.body) !== null && _d !== void 0 ? _d : "") +
-                    renderCommentsAsBodySection((_e = reviewCommentContent.comments) !== null && _e !== void 0 ? _e : [], language);
+                const foldedBody = ((_e = reviewCommentContent.body) !== null && _e !== void 0 ? _e : "") +
+                    renderCommentsAsBodySection((_f = reviewCommentContent.comments) !== null && _f !== void 0 ? _f : [], language);
                 yield postReviewCommentFn({
                     octokit,
                     owner,
