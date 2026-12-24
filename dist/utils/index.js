@@ -108,6 +108,10 @@ function fetchPullRequestDiff(octokit, owner, repo, pullNumber) {
             mediaType: { format: "diff" },
         });
         // diff メディアタイプではレスポンス本体が文字列になる (型定義は JSON のまま)。
+        // 文字列でなければ、この先で差分として読めず分かりにくく壊れるので、ここで止める。
+        if (typeof data !== "string") {
+            throw new Error(`Expected the pull request diff as text, got ${typeof data}`);
+        }
         return data;
     });
 }
@@ -126,7 +130,9 @@ function recoverOmittedPatches(octokit, owner, repo, pullNumber, files) {
         }
         catch (error) {
             // PR 全体が大きすぎると diff の取得自体が拒否される (406)。
-            console.log(`Could not fetch the pull request diff: ${error.message}`);
+            // Error 以外が throw されることもあるので、原因を落とさずに残す。
+            const cause = error instanceof Error ? error.message : String(error);
+            console.log(`Could not fetch the pull request diff: ${cause}`);
             return files;
         }
     });
