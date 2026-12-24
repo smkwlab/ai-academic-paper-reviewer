@@ -10,6 +10,9 @@ const { getMock, listFilesMock } = vi.hoisted(() => ({
 vi.mock("@octokit/rest", () => ({
     Octokit: class {
         pulls = { get: getMock, listFiles: listFilesMock };
+        // The real paginate walks every page; one page is enough for the mock.
+        paginate = async (fn: (params: unknown) => Promise<{ data: unknown }>, params: unknown) =>
+            (await fn(params)).data;
     },
 }));
 
@@ -39,7 +42,114 @@ beforeEach(() => {
     getMock.mockReset().mockResolvedValue({ data: { title: "T", body: "B" } });
     listFilesMock
         .mockReset()
-        .mockResolvedValue({ data: [{ filename: "a.ts", patch: PATCH }] });
+        .mockResolvedValue({ data: [{ filename: "a.ts", changes: 3, patch: PATCH }] });
+});
+
+// `pulls.get` serves both the PR metadata and, with the diff media type, the
+// whole diff as a string.
+const serveDiff = (diff: string | Error) => {
+    getMock.mockImplementation(async (params: { mediaType?: { format?: string } }) => {
+        if (params.mediaType?.format !== "diff") return { data: { title: "T", body: "B" } };
+        if (diff instanceof Error) throw diff;
+        return { data: diff };
+    });
+};
+
+const THESIS_DIFF = [
+    "diff --git a/thesis.tex b/thesis.tex",
+    "--- a/thesis.tex",
+    "+++ b/thesis.tex",
+    "@@ -1,2 +1,2 @@",
+    " context",
+    "-old paragraph",
+    "+new paragraph",
+].join("\n");
+
+describe("runReviewBotVercelAI with a patch GitHub omitted (#145)", () => {
+    const run = async (post: ReturnType<typeof vi.fn>, generate: ReturnType<typeof vi.fn>) =>
+        runReviewBotVercelAI({
+            ...baseArgs,
+            generateReviewCommentFn: generate,
+            postReviewCommentFn: post,
+        });
+
+    beforeEach(() => {
+        listFilesMock.mockResolvedValue({
+            data: [
+                { filename: "figure.png", changes: 0 },
+                { filename: "thesis.tex", changes: 2 },
+            ],
+        });
+    });
+
+    it("asks for every page of files", async () => {
+        const post = vi.fn().mockResolvedValue(undefined);
+        const generate = vi.fn().mockResolvedValue({ body: "summary" });
+        serveDiff(THESIS_DIFF);
+
+        await run(post, generate);
+
+        expect(listFilesMock).toHaveBeenCalledWith(
+            expect.objectContaining({ pull_number: 1, per_page: 100 })
+        );
+    });
+
+    it("puts the recovered diff in the prompt and adds no notice", async () => {
+        const post = vi.fn().mockResolvedValue(undefined);
+        const generate = vi.fn().mockResolvedValue({ body: "summary" });
+        serveDiff(THESIS_DIFF);
+
+        await run(post, generate);
+
+        const prompt = generate.mock.calls[0][0].userPrompt as string;
+        expect(prompt).toContain("Diff #1 for thesis.tex");
+        expect(prompt).toContain("+new paragraph");
+        expect(prompt).not.toContain("too large to retrieve");
+        expect(post.mock.calls[0][0].reviewCommentContent.body).toBe("summary");
+    });
+
+    it("does not fetch the diff when no patch is missing", async () => {
+        listFilesMock.mockResolvedValue({
+            data: [
+                { filename: "a.ts", changes: 3, patch: PATCH },
+                { filename: "figure.png", changes: 0 },
+            ],
+        });
+        const post = vi.fn().mockResolvedValue(undefined);
+        const generate = vi.fn().mockResolvedValue({ body: "summary" });
+
+        await run(post, generate);
+
+        expect(getMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("says so in the prompt and the review when the diff cannot be fetched", async () => {
+        const post = vi.fn().mockResolvedValue(undefined);
+        const generate = vi.fn().mockResolvedValue({ body: "summary" });
+        serveDiff(new Error("406 diff exceeded the maximum number of lines"));
+
+        await run(post, generate);
+
+        const prompt = generate.mock.calls[0][0].userPrompt as string;
+        expect(prompt).toContain("File: thesis.tex\n[This file was changed");
+        // A binary file is not reported as missing.
+        expect(prompt).not.toContain("File: figure.png\n[This file was changed");
+        const body = post.mock.calls[0][0].reviewCommentContent.body as string;
+        expect(body).toContain("summary");
+        expect(body).toContain("`thesis.tex`");
+        expect(body).toContain("差分を取得できなかった");
+        expect(body).not.toContain("figure.png");
+    });
+
+    it("reports a file the fetched diff does not cover", async () => {
+        const post = vi.fn().mockResolvedValue(undefined);
+        const generate = vi.fn().mockResolvedValue({ body: "summary" });
+        serveDiff("diff --git a/other.tex b/other.tex\n--- a/other.tex\n+++ b/other.tex\n@@ -1 +1 @@\n-a\n+b");
+
+        await run(post, generate);
+
+        expect(post.mock.calls[0][0].reviewCommentContent.body).toContain("`thesis.tex`");
+    });
 });
 
 describe("runReviewBotVercelAI inline hardening (#26)", () => {

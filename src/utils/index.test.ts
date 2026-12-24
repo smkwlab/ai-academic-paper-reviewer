@@ -1,9 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { parsePatch } from "diff";
 import {
     collectValidCommentLines,
     createParsedDiffText,
+    fetchPullRequestDiff,
     partitionCommentsByValidLines,
+    recoverOmittedPatches,
     renderCommentsAsBodySection,
 } from "./index";
 
@@ -174,5 +176,48 @@ describe("renderCommentsAsBodySection", () => {
             expect(out).toContain("diff 範囲外のため inline で投稿できなかったコメント");
             expect(out).not.toContain("Comments outside the diff");
         }
+    });
+});
+
+// The diff media type makes pulls.get return the diff as text, which the Octokit
+// types do not describe. These two guard the ways that can go wrong (#145).
+describe("fetchPullRequestDiff", () => {
+    it("refuses a response body that is not the diff text", async () => {
+        const octokit = { pulls: { get: async () => ({ data: { number: 1 } }) } };
+        await expect(fetchPullRequestDiff(octokit as never, "o", "r", 1)).rejects.toThrow(
+            "Expected the pull request diff as text, got object"
+        );
+    });
+});
+
+describe("recoverOmittedPatches", () => {
+    it("keeps the files and logs the cause when the diff cannot be read", async () => {
+        const octokit = {
+            pulls: {
+                get: async () => {
+                    // Not an Error: the cause must still reach the log.
+                    throw "406 Not Acceptable";
+                },
+            },
+        };
+        const files = [{ filename: "thesis.tex", changes: 368 }];
+        const lines: string[] = [];
+        const log = vi.spyOn(console, "log").mockImplementation((m) => void lines.push(String(m)));
+        const out = await recoverOmittedPatches(octokit as never, "o", "r", 1, files as never);
+        log.mockRestore();
+
+        expect(out).toEqual(files);
+        expect(lines.join("\n")).toContain("406 Not Acceptable");
+    });
+
+    it("does not ask for the diff when every file came with its patch", async () => {
+        const get = vi.fn();
+        const files = [{ filename: "a.ts", changes: 2, patch: "@@ -1 +1 @@" }];
+        const out = await recoverOmittedPatches(
+            { pulls: { get } } as never, "o", "r", 1, files as never
+        );
+
+        expect(out).toBe(files);
+        expect(get).not.toHaveBeenCalled();
     });
 });

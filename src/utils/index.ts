@@ -1,6 +1,7 @@
 import { generateText, generateObject, NoObjectGeneratedError } from "ai";
 import { getModel, supportsTemperature } from "./provider";
 import { isAuthenticationError } from "./errors";
+import { fillOmittedPatches, isPatchOmitted, renderOmittedFilesNotice } from "./omittedPatches";
 import { Octokit, RestEndpointMethodTypes } from "@octokit/rest";
 import { minimatch } from "minimatch";
 import { StructuredPatchHunk, StructuredPatch, parsePatch } from "diff";
@@ -64,6 +65,8 @@ type PullRequestFiles = PullRequestFile[];
 
 type ParsedPullRequestFile = Omit<PullRequestFile, "patch"> & {
     patch: StructuredPatch[];
+    /** The file was changed, but its diff could not be obtained (#145). */
+    patchOmitted?: boolean;
 };
 
 export type GenerateReviewCommentFnParams = {
@@ -122,6 +125,9 @@ export async function fetchPullRequest(
 
 /**
  * GitHub の PR のファイル情報を取得
+ *
+ * listFiles は 1 ページ 30 件が既定なので、ページングしないと 31 件目以降の
+ * ファイルが黙ってレビュー対象から落ちる (#145)。
  */
 export async function fetchPullRequestFiles(
     octokit: Octokit,
@@ -129,12 +135,62 @@ export async function fetchPullRequestFiles(
     repo: string,
     pullNumber: number
 ): Promise<PullRequestFiles> {
-    const { data }: { data: PullRequestFiles } = await octokit.pulls.listFiles({
+    return await octokit.paginate(octokit.pulls.listFiles, {
         owner,
         repo,
         pull_number: pullNumber,
+        per_page: 100,
     });
+}
+
+/**
+ * PR 全体の unified diff を取得する。listFiles が `patch` を省いたファイルの
+ * 差分を補うために使う (#145)。
+ */
+export async function fetchPullRequestDiff(
+    octokit: Octokit,
+    owner: string,
+    repo: string,
+    pullNumber: number
+): Promise<string> {
+    const { data } = await octokit.pulls.get({
+        owner,
+        repo,
+        pull_number: pullNumber,
+        mediaType: { format: "diff" },
+    });
+    // diff メディアタイプではレスポンス本体が文字列になる (型定義は JSON のまま)。
+    // 文字列でなければ、この先で差分として読めず分かりにくく壊れるので、ここで止める。
+    if (typeof data !== "string") {
+        throw new Error(`Expected the pull request diff as text, got ${typeof data}`);
+    }
     return data;
+}
+
+/**
+ * `patch` が省かれたファイルがあれば、PR 全体の diff から補う。取得に失敗した
+ * 場合は元のまま返す (補えなかったファイルは parseFiles が印を付ける)。
+ */
+export async function recoverOmittedPatches(
+    octokit: Octokit,
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    files: PullRequestFiles
+): Promise<PullRequestFiles> {
+    if (!files.some(isPatchOmitted)) {
+        return files;
+    }
+    try {
+        const diff = await fetchPullRequestDiff(octokit, owner, repo, pullNumber);
+        return fillOmittedPatches(files, diff);
+    } catch (error) {
+        // PR 全体が大きすぎると diff の取得自体が拒否される (406)。
+        // Error 以外が throw されることもあるので、原因を落とさずに残す。
+        const cause = error instanceof Error ? error.message : String(error);
+        console.log(`Could not fetch the pull request diff: ${cause}`);
+        return files;
+    }
 }
 
 /**
@@ -154,7 +210,8 @@ export function filterFiles(
 export function parseFiles(files: PullRequestFiles): ParsedPullRequestFile[] {
     return files.map((file) => {
         if (!file.patch) {
-            return { ...file, patch: [] };
+            // 変更があるのに patch が無いファイルは、バイナリと区別して印を付ける。
+            return { ...file, patch: [], patchOmitted: isPatchOmitted(file) };
         }
         return {
             ...file,
@@ -309,12 +366,24 @@ function createReadableDiffForFile(file: ParsedPullRequestFile): string {
 }
 
 /**
+ * 差分を取得できなかったファイルについて、見出しの下に置く注記。何も書かないと
+ * AI は「差分が空」と受け取り、著者に再提出を求めてしまう (#145)。
+ */
+const OMITTED_PATCH_NOTE =
+    "[This file was changed, but its diff is too large to retrieve and is NOT included here. " +
+    "Do not review this file, do not guess at its content, and do not ask the author to resubmit it. " +
+    "The author is told separately that it was not reviewed.]\n";
+
+/**
  * ParsedPullRequestFile[] をまとめて差分テキスト(diffText)に変換する
  */
 export function createParsedDiffText(parsedFiles: ParsedPullRequestFile[]): string {
     return parsedFiles
         .map((file) => {
-            return `---\nFile: ${file.filename}\n${createReadableDiffForFile(file)}`;
+            const body = file.patchOmitted
+                ? OMITTED_PATCH_NOTE
+                : createReadableDiffForFile(file);
+            return `---\nFile: ${file.filename}\n${body}`;
         })
         .join("\n");
 }
@@ -556,8 +625,21 @@ export async function runReviewBotVercelAI({
         // 3. 除外パスのフィルタリング
         const filteredFiles = filterFiles(filesData, excludePaths);
 
+        // 3.5 GitHub が patch を省いたファイルの差分を補う (#145)
+        const completedFiles = await recoverOmittedPatches(
+            octokit, owner, repo, pullNumber, filteredFiles
+        );
+
         // 4. ParsedPatch化
-        const parsedFilesData: ParsedPullRequestFile[] = parseFiles(filteredFiles)
+        const parsedFilesData: ParsedPullRequestFile[] = parseFiles(completedFiles)
+
+        // 補えなかったファイルは黙って落とさず、ログとレビュー本文の両方に出す。
+        const omittedFilenames = parsedFilesData
+            .filter((file) => file.patchOmitted)
+            .map((file) => file.filename);
+        for (const filename of omittedFilenames) {
+            console.log(`::warning::The diff for ${filename} could not be retrieved; it was not reviewed.`);
+        }
 
         // 5. 差分テキストの生成
         const diffText = createParsedDiffText(parsedFilesData);
@@ -584,6 +666,14 @@ export async function runReviewBotVercelAI({
                 console.error("Failed to generate review comment after retries:", error);
             }
             throw error; // Re-throw to be caught by the outer try-catch
+        }
+
+        if (omittedFilenames.length) {
+            reviewCommentContent = {
+                ...reviewCommentContent,
+                body: (reviewCommentContent.body ?? "") +
+                    renderOmittedFilesNotice(omittedFilenames, language),
+            };
         }
 
         console.log("--- Review ---");
